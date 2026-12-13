@@ -33,6 +33,11 @@ li.talk .av{box-shadow:0 0 0 3px var(--torch)}
 li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem}
 .empty{color:var(--soft);text-align:center;padding:30px 10px}
 .bar{padding-top:10px}
+.seg{display:flex;gap:6px;background:var(--surface);padding:5px;border-radius:14px}
+.seg button{margin:0;padding:12px;background:transparent;color:var(--soft)}
+.seg button.on{background:var(--torch);color:#241a05}
+.tag{margin-inline-start:auto;color:var(--soft);font-size:.8rem;border:1px solid var(--line);border-radius:8px;padding:3px 8px}
+#mh{margin:10px 0 0;text-align:center}
 @media (prefers-reduced-motion:reduce){.av{transition:none}}
 </style>
 </head>
@@ -50,6 +55,8 @@ li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem
   <div class="sub" id="rs"></div>
   <ul id="list"></ul>
   <div class="bar">
+    <div class="seg" id="seg"><button data-m="team" class="on">صحبت با تیم</button><button data-m="all">صحبت با همه</button></div>
+    <div class="sub" id="mh">فقط هم‌تیمی‌هات صدات رو میشنون.</div>
     <button id="mute">قطع میکروفون</button>
     <button id="out" class="ghost">خروج</button>
   </div>
@@ -60,10 +67,10 @@ li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem
 const $ = (s) => document.querySelector(s);
 const socket = io();
 let ice = [{ urls: 'stun:stun.l.google.com:19302' }];
-let local, ctx, me = '', code = localStorage.getItem('vc_code') || '', joined = false, muted = false;
+let local, ctx, me = '', code = localStorage.getItem('vc_code') || '', joined = false, muted = false, myTeam = 'lobby', mode = 'team';
 const peers = new Map();
 
-fetch('/config').then(r => r.json()).then(c => ice = c.iceServers).catch(() => {});
+fetch('/config').then(r => r.json()).then(c => { ice = c.iceServers; if (c.allowPublic === false) $('#seg').style.display = $('#mh').style.display = 'none'; }).catch(() => {});
 if (code) $('#code').value = code;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
@@ -81,28 +88,40 @@ $('#go').onclick = async () => {
   join();
 };
 
+// Android app (Capacitor): keep the mic alive in the background with a foreground service.
+const FG = (window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()) ? Capacitor.registerPlugin('ForegroundService') : null;
+async function startFG() {
+  if (!FG) return;
+  try {
+    await FG.requestPermissions();
+    await FG.startForegroundService({ id: 1, title: 'ویس چت', body: 'میکروفون فعال است', smallIcon: 'ic_stat_voice', serviceType: 128 });
+  } catch (e) { console.warn(e); }
+}
+const stopFG = () => FG && FG.stopForegroundService().catch(() => {});
+
 function join() {
   socket.emit('join', code, (res) => {
     if (!res.ok) { joined = false; show('login'); return err(res.error); }
     joined = true; me = res.name; err('');
     localStorage.setItem('vc_code', code);
-    show('room'); draw();
+    show('room'); draw(); startFG();
     navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {});
   });
 }
 socket.on('connect', () => { if (joined) join(); });
 
 socket.on('room', ({ game, team, peers: list }) => {
+  myTeam = team || 'lobby';
   [...peers.keys()].forEach(drop);
   $('#rt').textContent = team ? `تیم ${team}` : 'لابی';
   $('#rs').textContent = game ? `بازی: ${game}` : 'هنوز وارد بازی نشدی. در لابی همه همدیگه رو می‌شنون.';
-  list.forEach(async (p) => { await call(mk(p.id, p.name)); });
+  list.forEach(async (p) => { await call(mk(p.id, p.name, p.team)); });
   draw();
 });
 socket.on('peer-left', drop);
 
-socket.on('signal', ({ from, name, data }) => {
-  const p = peers.get(from) || (data.o ? mk(from, name) : null);
+socket.on('signal', ({ from, name, team, data }) => {
+  const p = peers.get(from) || (data.o ? mk(from, name, team) : null);
   if (!p) return;
   p.chain = p.chain.then(async () => {
     if (data.o) {
@@ -114,10 +133,11 @@ socket.on('signal', ({ from, name, data }) => {
   }).catch(console.warn);
 });
 
-function mk(id, name) {
+function mk(id, name, team) {
   const pc = new RTCPeerConnection({ iceServers: ice });
-  const p = { id, name, pc, chain: Promise.resolve() };
-  local.getTracks().forEach(t => pc.addTrack(t, local));
+  const p = { id, name, team, pc, chain: Promise.resolve() };
+  p.sender = pc.addTrack(local.getAudioTracks()[0], local);
+  gate(p);
   pc.onicecandidate = (e) => e.candidate && socket.emit('signal', { to: id, data: { c: e.candidate } });
   pc.ontrack = (e) => {
     p.audio = new Audio(); p.audio.srcObject = e.streams[0]; p.audio.play().catch(() => {});
@@ -153,21 +173,40 @@ function level(a) { a.an.getByteFrequencyData(a.d); return a.d.reduce((s, v) => 
 })();
 
 function color(n) { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 70% 70%)`; }
-function item(id, name, extra) {
+function item(id, name, extra, team) {
   const li = document.createElement('li'); li.dataset.id = id;
   if (extra) li.classList.add(extra);
   const av = document.createElement('div'); av.className = 'av'; av.style.background = color(name); av.textContent = name[0].toUpperCase();
   const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = id === 'me' ? `${name} (تو)` : name;
-  li.append(av, nm); return li;
+  li.append(av, nm);
+  if (team && team !== 'lobby') { const t = document.createElement('small'); t.className = 'tag'; t.textContent = team; li.append(t); }
+  return li;
 }
 function draw() {
   if (!joined) return;
   if (local && ctx && !selfAn) selfAn = analyser(local);
   const ul = $('#list'); ul.innerHTML = '';
-  ul.append(item('me', me, muted ? 'muted' : ''));
-  peers.forEach(p => ul.append(item(p.id, p.name)));
+  ul.append(item('me', me, muted ? 'muted' : '', myTeam));
+  peers.forEach(p => ul.append(item(p.id, p.name, '', p.team)));
   if (!peers.size) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'هنوز کسی تو تیمت نیست.'; ul.append(e); }
 }
+
+// Public/private: a peer only receives my audio if I talk to everyone or we share a team.
+const allowed = (p) => mode === 'all' || p.team === myTeam;
+function gate(p) {
+  if (p.sender) p.sender.replaceTrack(allowed(p) ? local.getAudioTracks()[0] : null).catch(() => {});
+}
+socket.on('team', ({ id, team }) => {
+  if (id === socket.id) { myTeam = team; peers.forEach(gate); }
+  else { const p = peers.get(id); if (p) { p.team = team; gate(p); } }
+  draw();
+});
+document.querySelectorAll('#seg button').forEach(b => b.onclick = () => {
+  mode = b.dataset.m;
+  document.querySelectorAll('#seg button').forEach(x => x.classList.toggle('on', x === b));
+  $('#mh').textContent = mode === 'all' ? 'همه‌ی بازیکن‌های این بازی صدات رو میشنون.' : 'فقط هم‌تیمی‌هات صدات رو میشنون.';
+  peers.forEach(gate);
+});
 
 $('#mute').onclick = () => {
   muted = !muted;
@@ -176,7 +215,7 @@ $('#mute').onclick = () => {
   $('#mute').classList.toggle('off', muted);
   draw();
 };
-$('#out').onclick = () => { localStorage.removeItem('vc_code'); socket.disconnect(); location.reload(); };
+$('#out').onclick = () => { stopFG(); localStorage.removeItem('vc_code'); socket.disconnect(); location.reload(); };
 </script>
 </body>
 </html>
