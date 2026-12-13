@@ -95,29 +95,37 @@ $('#go').onclick = async () => {
 
 // Android app (Capacitor): keep the mic alive in the background with a foreground service.
 const USE_FG = true;
-const FG = USE_FG && (window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()) ? Capacitor.registerPlugin('ForegroundService') : null;
+function getFG() {
+  try {
+    const C = window.Capacitor;
+    if (!USE_FG || !C) return null;
+    if (C.Plugins && C.Plugins.ForegroundService) return C.Plugins.ForegroundService;
+    if (typeof C.registerPlugin === 'function') return C.registerPlugin('ForegroundService');
+  } catch (e) { dbg('FG lookup: ' + e.message); }
+  return null;
+}
 async function startFG() {
-  dbg('FG: native=' + !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()));
-  if (!FG) return dbg('FG: plugin not available');
+  const fg = getFG();
+  if (!fg) return dbg('FG: plugin not available. plugins=' + Object.keys((window.Capacitor && Capacitor.Plugins) || {}).join(','));
   try {
     dbg('FG: asking notification permission');
-    const p = await FG.requestPermissions();
+    const p = await fg.requestPermissions();
     dbg('FG: permission = ' + JSON.stringify(p));
     dbg('FG: starting service');
-    await FG.startForegroundService({ id: 1, title: 'ویس چت', body: 'میکروفون فعال است', smallIcon: 'ic_stat_voice', serviceType: 128 });
+    await fg.startForegroundService({ id: 1, title: 'ویس چت', body: 'میکروفون فعال است', smallIcon: 'ic_stat_voice', serviceType: 128 });
     dbg('FG: started OK');
     $('#fg').style.display = 'none';
   } catch (e) { dbg('FG error: ' + ((e && e.message) || e)); }
 }
 $('#fg').onclick = startFG;
-const stopFG = () => FG && FG.stopForegroundService().catch(() => {});
+const stopFG = () => { const f = getFG(); if (f) f.stopForegroundService().catch(() => {}); };
 
 function join() {
   socket.emit('join', code, (res) => {
     if (!res.ok) { joined = false; show('login'); return err(res.error); }
     joined = true; me = res.name; err('');
     localStorage.setItem('vc_code', code);
-    show('room'); draw(); if (FG) $('#fg').style.display = 'block';
+    show('room'); draw(); if (getFG()) $('#fg').style.display = 'block';
     navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {});
   });
 }
