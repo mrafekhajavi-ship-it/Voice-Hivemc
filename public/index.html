@@ -57,6 +57,7 @@ li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem
   <div class="bar">
     <div class="seg" id="seg"><button data-m="team" class="on">صحبت با تیم</button><button data-m="all">صحبت با همه</button></div>
     <div class="sub" id="mh">فقط هم‌تیمی‌هات صدات رو میشنون.</div>
+    <button id="fg" class="ghost" style="display:none">فعال‌سازی ویس پس‌زمینه</button>
     <button id="mute">قطع میکروفون</button>
     <button id="out" class="ghost">خروج</button>
   </div>
@@ -93,15 +94,22 @@ $('#go').onclick = async () => {
 };
 
 // Android app (Capacitor): keep the mic alive in the background with a foreground service.
-const USE_FG = false; // set to true to re-enable the background service
+const USE_FG = true;
 const FG = USE_FG && (window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()) ? Capacitor.registerPlugin('ForegroundService') : null;
 async function startFG() {
-  if (!FG) return;
+  dbg('FG: native=' + !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform()));
+  if (!FG) return dbg('FG: plugin not available');
   try {
-    await FG.requestPermissions();
+    dbg('FG: asking notification permission');
+    const p = await FG.requestPermissions();
+    dbg('FG: permission = ' + JSON.stringify(p));
+    dbg('FG: starting service');
     await FG.startForegroundService({ id: 1, title: 'ویس چت', body: 'میکروفون فعال است', smallIcon: 'ic_stat_voice', serviceType: 128 });
-  } catch (e) { dbg('FG ' + e); }
+    dbg('FG: started OK');
+    $('#fg').style.display = 'none';
+  } catch (e) { dbg('FG error: ' + ((e && e.message) || e)); }
 }
+$('#fg').onclick = startFG;
 const stopFG = () => FG && FG.stopForegroundService().catch(() => {});
 
 function join() {
@@ -109,7 +117,7 @@ function join() {
     if (!res.ok) { joined = false; show('login'); return err(res.error); }
     joined = true; me = res.name; err('');
     localStorage.setItem('vc_code', code);
-    show('room'); draw(); startFG();
+    show('room'); draw(); if (FG) $('#fg').style.display = 'block';
     navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {});
   });
 }
