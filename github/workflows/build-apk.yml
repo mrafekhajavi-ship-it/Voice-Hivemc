@@ -1,0 +1,91 @@
+name: Build APK
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Your Render URL (https://xxxx.onrender.com)'
+        required: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Create app files
+        run: |
+          mkdir -p app/www app/extras
+          cat > app/package.json <<'EOF'
+          {
+            "name": "voicelink-app",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "latest",
+              "@capacitor/cli": "latest",
+              "@capacitor/core": "latest",
+              "@capawesome-team/capacitor-android-foreground-service": "latest"
+            }
+          }
+          EOF
+          cat > app/capacitor.config.json <<'EOF'
+          {
+            "appId": "com.voicelink.app",
+            "appName": "VoiceLink",
+            "webDir": "www",
+            "server": {
+              "url": "https://YOUR-APP.onrender.com"
+            }
+          }
+          EOF
+          cat > app/www/index.html <<'EOF'
+          <!doctype html><meta charset="utf-8"><title>VoiceLink</title><p>Loading…</p>
+          EOF
+          cat > app/extras/ic_stat_voice.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFFFF" android:pathData="M12,14c1.66,0 3,-1.34 3,-3V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6C9,12.66 10.34,14 12,14zM17.3,11c0,3 -2.54,5.1 -5.3,5.1S6.7,14 6.7,11H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c3.28,-0.48 6,-3.3 6,-6.72H17.3z"/></vector>
+          EOF
+          cat > app/setup-android.js <<'EOF'
+          const fs = require('fs'), path = require('path');
+          const man = 'android/app/src/main/AndroidManifest.xml';
+          if (!fs.existsSync(man)) { console.log('ERROR: run  npx cap add android  first'); process.exit(1); }
+          let x = fs.readFileSync(man, 'utf8');
+          for (const p of ['INTERNET', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MICROPHONE', 'POST_NOTIFICATIONS', 'WAKE_LOCK']) {
+            if (!x.includes(`android.permission.${p}"`)) x = x.replace('</manifest>', `    <uses-permission android:name="android.permission.${p}" />\n</manifest>`);
+          }
+          if (!x.includes('AndroidForegroundService')) {
+            x = x.replace('</application>',
+          `    <receiver android:name="io.capawesome.capacitorjs.plugins.foregroundservice.NotificationActionBroadcastReceiver" />
+              <service android:name="io.capawesome.capacitorjs.plugins.foregroundservice.AndroidForegroundService" android:foregroundServiceType="microphone" />
+          </application>`);
+          }
+          fs.writeFileSync(man, x);
+          const d = 'android/app/src/main/res/drawable';
+          fs.mkdirSync(d, { recursive: true });
+          fs.copyFileSync('extras/ic_stat_voice.xml', path.join(d, 'ic_stat_voice.xml'));
+          console.log('OK: android project is ready');
+          EOF
+      - name: Set server URL
+        working-directory: app
+        env:
+          URL: ${{ inputs.url }}
+        run: node -e "const fs=require('fs');const c=JSON.parse(fs.readFileSync('capacitor.config.json'));c.server.url=process.env.URL;fs.writeFileSync('capacitor.config.json',JSON.stringify(c,null,2))"
+      - name: Install and add Android
+        working-directory: app
+        run: |
+          npm install
+          npx cap add android
+          node setup-android.js
+          npx cap sync android
+      - name: Build APK
+        working-directory: app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voicelink-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
