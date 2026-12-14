@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
-<title>ویس چت سرور</title>
+<title>Server Voice Chat</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#151a2e">
 <link rel="manifest" href="manifest.json">
@@ -12,26 +12,26 @@
   padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);box-sizing:border-box}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--text);font-family:Tahoma,system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column}
+body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column}
 section{display:none;flex:1;flex-direction:column;padding:20px;max-width:480px;width:100%;margin:0 auto}
 section.on{display:flex}
 h1{font-size:1.5rem;margin:8vh 0 8px}
-p{color:var(--soft);line-height:1.8;margin:0 0 20px}
-input{font:inherit;font-size:2rem;letter-spacing:.5rem;text-align:center;direction:ltr;width:100%;padding:16px;border-radius:14px;border:2px solid var(--line);background:var(--surface);color:var(--text)}
+p{color:var(--soft);line-height:1.7;margin:0 0 20px}
+input{font:inherit;font-size:2rem;letter-spacing:.5rem;text-align:center;width:100%;padding:16px;border-radius:14px;border:2px solid var(--line);background:var(--surface);color:var(--text)}
 input:focus{outline:none;border-color:var(--torch)}
 button{font:inherit;font-weight:bold;border:0;border-radius:14px;padding:16px;cursor:pointer;color:#241a05;background:var(--torch);width:100%;margin-top:14px;font-size:1.05rem}
 button:focus-visible{outline:3px solid var(--text);outline-offset:2px}
 button.ghost{background:transparent;color:var(--soft);border:2px solid var(--line)}
-button.off{background:var(--red);color:#2b0909}
+button.off{background:var(--red);color:#2b0909;border-color:var(--red)}
 #err{color:var(--red);min-height:1.6em;margin-top:12px}
 .room{margin:20px 0 6px;font-size:1.3rem;font-weight:bold}
 .sub{color:var(--soft);margin-bottom:18px;font-size:.9rem}
 ul{list-style:none;margin:0;padding:0;flex:1;overflow:auto}
-li{display:flex;align-items:center;gap:14px;padding:12px;border-radius:14px;background:var(--surface);margin-bottom:10px}
+li{display:flex;align-items:center;gap:12px;padding:12px;border-radius:14px;background:var(--surface);margin-bottom:10px}
 li.dim{opacity:.45}
-.av{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;font-weight:bold;font-size:1.2rem;color:#101426;box-shadow:0 0 0 3px transparent;transition:box-shadow .12s}
+.av{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;font-weight:bold;font-size:1.2rem;color:#101426;box-shadow:0 0 0 3px transparent;transition:box-shadow .12s;flex:none}
 li.talk .av{box-shadow:0 0 0 3px var(--torch)}
-li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem}
+.st{color:var(--red);font-size:.8rem}
 .empty{color:var(--soft);text-align:center;padding:30px 10px}
 .bar{padding-top:10px}
 .seg{display:flex;gap:6px;background:var(--surface);padding:5px;border-radius:14px}
@@ -44,33 +44,34 @@ li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem
 </head>
 <body>
 <section id="login" class="on">
-  <h1>ویس چت سرور</h1>
-  <p>داخل بازی بنویس <b>/voice</b> و کد ۶ رقمی رو اینجا وارد کن.</p>
+  <h1>Server Voice Chat</h1>
+  <p>In game, type <b>/voice</b> and enter the 6-digit code here.</p>
   <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="······">
   <div id="err" role="alert"></div>
-  <button id="go">اتصال</button>
+  <button id="go">Connect</button>
 </section>
 
 <section id="room">
-  <div class="room" id="rt">لابی</div>
+  <div class="room" id="rt">Lobby</div>
   <div class="sub" id="rs"></div>
   <ul id="list"></ul>
   <div class="bar">
-    <div class="seg" id="seg"><button data-m="team" class="on">صحبت با تیم</button><button data-m="all">صحبت با همه</button></div>
-    <div class="sub" id="mh">فقط هم‌تیمی‌هات صدات رو میشنون.</div>
-    <button id="mute">قطع میکروفون</button>
-    <button id="out" class="ghost">خروج</button>
+    <div class="seg" id="seg"><button data-m="team" class="on">Talk to team</button><button data-m="all">Talk to everyone</button></div>
+    <div class="sub" id="mh">Only your teammates can hear you.</div>
+    <button id="mute">Mute microphone</button>
+    <button id="deaf" class="ghost">Mute others</button>
+    <button id="out" class="ghost">Leave</button>
   </div>
 </section>
 
-<pre id="dbg" style="display:none;position:fixed;inset:auto 0 0 0;max-height:35%;overflow:auto;margin:0;padding:10px;background:#000;color:#ffb454;font-size:12px;direction:ltr;white-space:pre-wrap;z-index:99"></pre>
+<pre id="dbg" style="display:none;position:fixed;inset:auto 0 0 0;max-height:35%;overflow:auto;margin:0;padding:10px;background:#000;color:#ffb454;font-size:12px;white-space:pre-wrap;z-index:99"></pre>
 <script src="/socket.io/socket.io.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const socket = io({ reconnectionDelayMax: 5000 });
 let ice = [{ urls: 'stun:stun.l.google.com:19302' }];
 let local, ctx, me = '', code = localStorage.getItem('vc_code') || '', token = localStorage.getItem('vc_token') || '';
-let joined = false, muted = false, myTeam = 'lobby', mode = 'team', selfAn;
+let joined = false, muted = false, deaf = false, myTeam = 'lobby', mode = 'team', selfAn;
 const peers = new Map();
 const retries = new Map();
 
@@ -104,7 +105,7 @@ async function startFG() {
   if (!fg) return;
   try {
     await fg.requestPermissions();
-    await fg.startForegroundService({ id: 1, title: 'ویس چت', body: 'میکروفون فعال است', smallIcon: 'ic_stat_voice', serviceType: 128 });
+    await fg.startForegroundService({ id: 1, title: 'Voice chat', body: 'Microphone is active', smallIcon: 'ic_stat_voice', serviceType: 128 });
     fgOn = true;
   } catch (e) { dbg('FG error: ' + ((e && e.message) || e)); }
 }
@@ -113,10 +114,10 @@ const stopFG = () => { fgOn = false; const f = getFG(); if (f) f.stopForegroundS
 // ---------- Login / signaling ----------
 $('#go').onclick = async () => {
   code = $('#code').value.trim();
-  if (!/^\d{6}$/.test(code)) return err('کد باید ۶ رقم باشد.');
+  if (!/^\d{6}$/.test(code)) return err('The code must be 6 digits.');
   try {
     local = local || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch { return err('دسترسی میکروفون داده نشد. از تنظیمات مرورگر اجازه بده.'); }
+  } catch { return err('Microphone access was denied. Allow it in your settings.'); }
   ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
   ctx.resume();
   token = ''; localStorage.removeItem('vc_token'); // a typed code always wins over an old session
@@ -140,9 +141,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function title(game, team) {
-  let t = 'لابی', s = 'هنوز وارد بازی نشدی. در لابی همه همدیگه رو می‌شنون.';
-  if (game && game.startsWith('grp:')) { t = `گروه ${game.slice(4)}`; s = 'همه‌ی اعضای گروه همدیگه رو می‌شنون.'; }
-  else if (game) { t = team ? `تیم ${team}` : game; s = `بازی: ${game}`; }
+  let t = 'Lobby', s = "You're not in a game yet. In the lobby everyone can hear each other.";
+  if (game && game.startsWith('grp:')) { t = `Group ${game.slice(4)}`; s = 'Everyone in the group can hear each other.'; }
+  else if (game) { t = team ? `Team ${team}` : game; s = `Game: ${game}`; }
   $('#rt').textContent = t; $('#rs').textContent = s;
 }
 
@@ -153,13 +154,13 @@ const bad = (p) => ['failed', 'closed'].includes(p.pc.connectionState);
 function ensure(i, fresh) {
   let p = peers.get(i.id);
   if (p && (fresh || bad(p))) { drop(i.id); p = null; }
-  if (p) { p.team = i.team; p.muted = !!i.muted; gate(p); return; }
-  p = mk(i.id, i.name, i.team); p.muted = !!i.muted;
+  if (p) { p.team = i.team; p.muted = !!i.muted; p.deaf = !!i.deaf; gate(p); return; }
+  p = mk(i.id, i.name, i.team); p.muted = !!i.muted; p.deaf = !!i.deaf;
   if (iOffer(i.id)) call(p);
 }
 
-socket.on('room', ({ game, team, peers: list, resume, muted: selfMuted }) => {
-  myTeam = team || 'lobby'; title(game, team); setMuted(!!selfMuted);
+socket.on('room', ({ game, team, peers: list, resume, muted: selfMuted, deaf: selfDeaf }) => {
+  myTeam = team || 'lobby'; title(game, team); setMuted(!!selfMuted); setDeaf(!!selfDeaf);
   const ids = new Set(list.map(p => p.id));
   [...peers.keys()].forEach(id => { if (!resume || !ids.has(id)) drop(id); });
   list.forEach(p => ensure(p, false));
@@ -190,7 +191,7 @@ function mk(id, name, team) {
   gate(p);
   pc.onicecandidate = (e) => e.candidate && socket.emit('signal', { to: id, data: { c: e.candidate } });
   pc.ontrack = (e) => {
-    p.audio = new Audio(); p.audio.srcObject = e.streams[0]; p.audio.play().catch(() => {});
+    p.audio = new Audio(); p.audio.srcObject = e.streams[0]; p.audio.muted = deaf; p.audio.play().catch(() => {});
     p.an = analyser(e.streams[0]);
   };
   pc.onconnectionstatechange = () => {
@@ -214,9 +215,9 @@ function repair(id) {
   const p = peers.get(id); if (!p) return;
   const n = (retries.get(id) || 0) + 1; retries.set(id, n);
   if (n > 6) return;
-  const { name, team } = p;
+  const { name, team, muted: m, deaf: d } = p;
   drop(id);
-  const x = mk(id, name, team);
+  const x = mk(id, name, team); x.muted = m; x.deaf = d;
   if (iOffer(id)) call(x);
 }
 function drop(id) {
@@ -237,7 +238,7 @@ function analyser(stream) {
 function level(a) { a.an.getByteFrequencyData(a.d); return a.d.reduce((s, v) => s + v, 0) / a.d.length; }
 (function loop() {
   document.querySelectorAll('li[data-id]').forEach(li => {
-    const a = li.dataset.id === 'me' ? (muted ? null : selfAn) : (peers.get(li.dataset.id) || {}).an;
+    const a = li.dataset.id === 'me' ? (muted ? null : selfAn) : (deaf ? null : (peers.get(li.dataset.id) || {}).an);
     li.classList.toggle('talk', !!a && level(a) > 14);
   });
   requestAnimationFrame(loop);
@@ -245,12 +246,14 @@ function level(a) { a.an.getByteFrequencyData(a.d); return a.d.reduce((s, v) => 
 
 // ---------- UI ----------
 function color(n) { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 70% 70%)`; }
-function item(id, name, cls, team) {
+function item(id, name, cls, team, flags) {
   const li = document.createElement('li'); li.dataset.id = id;
   if (cls) li.className = cls;
   const av = document.createElement('div'); av.className = 'av'; av.style.background = color(name); av.textContent = name[0].toUpperCase();
-  const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = id === 'me' ? `${name} (تو)` : name;
+  const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = id === 'me' ? `${name} (you)` : name;
   li.append(av, nm);
+  const st = [flags.muted && 'muted', flags.deaf && 'deafened'].filter(Boolean).join(', ');
+  if (st) { const s = document.createElement('small'); s.className = 'st'; s.textContent = st; li.append(s); }
   if (team && team !== 'lobby' && team !== 'group') { const t = document.createElement('small'); t.className = 'tag'; t.textContent = team; li.append(t); }
   return li;
 }
@@ -258,9 +261,9 @@ function draw() {
   if (!joined) return;
   if (local && ctx && !selfAn) selfAn = analyser(local);
   const ul = $('#list'); ul.innerHTML = '';
-  ul.append(item('me', me, muted ? 'muted' : '', myTeam));
-  peers.forEach(p => ul.append(item(p.id, p.name, [p.pc.connectionState === 'connected' ? '' : 'dim', p.muted ? 'muted' : ''].join(' ').trim(), p.team)));
-  if (!peers.size) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'هنوز کسی اینجا نیست.'; ul.append(e); }
+  ul.append(item('me', me, '', myTeam, { muted, deaf }));
+  peers.forEach(p => ul.append(item(p.id, p.name, p.pc.connectionState === 'connected' ? '' : 'dim', p.team, { muted: p.muted, deaf: p.deaf })));
+  if (!peers.size) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'Nobody else is here yet.'; ul.append(e); }
 }
 
 // Public/private: a peer only receives my audio if I talk to everyone or we share a team.
@@ -277,21 +280,33 @@ socket.on('mute', ({ id, muted: m }) => {
   if (id === me) setMuted(!!m);
   else { const p = peers.get(id); if (p) { p.muted = !!m; draw(); } }
 });
+socket.on('deaf', ({ id, deaf: d }) => {
+  if (id === me) setDeaf(!!d);
+  else { const p = peers.get(id); if (p) { p.deaf = !!d; draw(); } }
+});
 document.querySelectorAll('#seg button').forEach(b => b.onclick = () => {
   mode = b.dataset.m;
   document.querySelectorAll('#seg button').forEach(x => x.classList.toggle('on', x === b));
-  $('#mh').textContent = mode === 'all' ? 'همه‌ی بازیکن‌های این بازی صدات رو میشنون.' : 'فقط هم‌تیمی‌هات صدات رو میشنون.';
+  $('#mh').textContent = mode === 'all' ? 'Everyone in this game can hear you.' : 'Only your teammates can hear you.';
   peers.forEach(gate);
 });
 
 function setMuted(m) {
   muted = m;
   if (local) local.getAudioTracks().forEach(t => t.enabled = !muted);
-  $('#mute').textContent = muted ? 'وصل کردن میکروفون' : 'قطع میکروفون';
+  $('#mute').textContent = muted ? 'Unmute microphone' : 'Mute microphone';
   $('#mute').classList.toggle('off', muted);
   draw();
 }
+function setDeaf(d) {
+  deaf = d;
+  peers.forEach(p => { if (p.audio) p.audio.muted = deaf; });
+  $('#deaf').textContent = deaf ? 'Unmute others' : 'Mute others';
+  $('#deaf').classList.toggle('off', deaf);
+  draw();
+}
 $('#mute').onclick = () => { setMuted(!muted); socket.emit('mute', muted); };
+$('#deaf').onclick = () => { setDeaf(!deaf); socket.emit('deaf', deaf); };
 $('#out').onclick = () => {
   stopFG(); socket.emit('leave');
   localStorage.removeItem('vc_code'); localStorage.removeItem('vc_token');
