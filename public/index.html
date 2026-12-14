@@ -28,6 +28,7 @@ button.off{background:var(--red);color:#2b0909}
 .sub{color:var(--soft);margin-bottom:18px;font-size:.9rem}
 ul{list-style:none;margin:0;padding:0;flex:1;overflow:auto}
 li{display:flex;align-items:center;gap:14px;padding:12px;border-radius:14px;background:var(--surface);margin-bottom:10px}
+li.dim{opacity:.45}
 .av{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;font-weight:bold;font-size:1.2rem;color:#101426;box-shadow:0 0 0 3px transparent;transition:box-shadow .12s}
 li.talk .av{box-shadow:0 0 0 3px var(--torch)}
 li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem}
@@ -66,10 +67,13 @@ li.muted .nm::after{content:" (بی‌صدا)";color:var(--red);font-size:.85rem
 <script src="/socket.io/socket.io.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
-const socket = io();
+const socket = io({ reconnectionDelayMax: 5000 });
 let ice = [{ urls: 'stun:stun.l.google.com:19302' }];
-let local, ctx, me = '', code = localStorage.getItem('vc_code') || '', joined = false, muted = false, myTeam = 'lobby', mode = 'team';
+let local, ctx, me = '', code = localStorage.getItem('vc_code') || '', token = localStorage.getItem('vc_token') || '';
+let joined = false, muted = false, myTeam = 'lobby', mode = 'team', selfAn;
 const peers = new Map();
+const retries = new Map();
+
 const DEBUG = location.search.includes('debug');
 function dbg(m) { console.log(m); if (!DEBUG) return; const d = $('#dbg'); d.style.display = 'block'; d.textContent += m + '\n'; }
 addEventListener('error', (e) => dbg('ERR ' + e.message));
@@ -82,18 +86,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 const show = (id) => document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === id));
 const err = (m) => { $('#err').textContent = m; };
 
-$('#go').onclick = async () => {
-  code = $('#code').value.trim();
-  if (!/^\d{6}$/.test(code)) return err('کد باید ۶ رقم باشد.');
-  try {
-    local = local || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-  } catch { return err('دسترسی میکروفون داده نشد. از تنظیمات مرورگر اجازه بده.'); }
-  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
-  ctx.resume();
-  join();
-};
-
-// Android app (Capacitor): keep the mic alive in the background with a foreground service.
+// ---------- Android app: keep the mic alive in the background ----------
 const USE_FG = true;
 function getFG() {
   try {
@@ -108,42 +101,76 @@ let fgOn = false;
 async function startFG() {
   if (fgOn) return;
   const fg = getFG();
-  if (!fg) return dbg('FG: plugin not available. plugins=' + Object.keys((window.Capacitor && Capacitor.Plugins) || {}).join(','));
+  if (!fg) return;
   try {
-    dbg('FG: asking notification permission');
-    const p = await fg.requestPermissions();
-    dbg('FG: permission = ' + JSON.stringify(p));
-    dbg('FG: starting service');
+    await fg.requestPermissions();
     await fg.startForegroundService({ id: 1, title: 'ویس چت', body: 'میکروفون فعال است', smallIcon: 'ic_stat_voice', serviceType: 128 });
-    dbg('FG: started OK');
     fgOn = true;
   } catch (e) { dbg('FG error: ' + ((e && e.message) || e)); }
 }
 const stopFG = () => { fgOn = false; const f = getFG(); if (f) f.stopForegroundService().catch(() => {}); };
 
+// ---------- Login / signaling ----------
+$('#go').onclick = async () => {
+  code = $('#code').value.trim();
+  if (!/^\d{6}$/.test(code)) return err('کد باید ۶ رقم باشد.');
+  try {
+    local = local || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch { return err('دسترسی میکروفون داده نشد. از تنظیمات مرورگر اجازه بده.'); }
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  token = ''; localStorage.removeItem('vc_token'); // a typed code always wins over an old session
+  join();
+};
+
 function join() {
-  socket.emit('join', code, (res) => {
-    if (!res.ok) { joined = false; show('login'); return err(res.error); }
-    joined = true; me = res.name; err('');
-    localStorage.setItem('vc_code', code);
+  socket.emit('join', { code, token }, (res) => {
+    if (!res.ok) { joined = false; token = ''; localStorage.removeItem('vc_token'); show('login'); return err(res.error); }
+    joined = true; me = res.name; token = res.token; err('');
+    localStorage.setItem('vc_code', code); localStorage.setItem('vc_token', token);
     show('room'); draw(); startFG();
     navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {});
   });
 }
 socket.on('connect', () => { if (joined) join(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (ctx) ctx.resume();
+  if (joined && !socket.connected) socket.connect();
+});
 
-socket.on('room', ({ game, team, peers: list }) => {
-  myTeam = team || 'lobby';
-  [...peers.keys()].forEach(drop);
-  $('#rt').textContent = team ? `تیم ${team}` : 'لابی';
-  $('#rs').textContent = game ? `بازی: ${game}` : 'هنوز وارد بازی نشدی. در لابی همه همدیگه رو می‌شنون.';
-  list.forEach(async (p) => { await call(mk(p.id, p.name, p.team)); });
+function title(game, team) {
+  let t = 'لابی', s = 'هنوز وارد بازی نشدی. در لابی همه همدیگه رو می‌شنون.';
+  if (game && game.startsWith('grp:')) { t = `گروه ${game.slice(4)}`; s = 'همه‌ی اعضای گروه همدیگه رو می‌شنون.'; }
+  else if (game) { t = team ? `تیم ${team}` : game; s = `بازی: ${game}`; }
+  $('#rt').textContent = t; $('#rs').textContent = s;
+}
+
+// Player ids are their Minecraft names. For every pair exactly one side (the smaller name) sends the offer.
+const iOffer = (id) => me < id;
+const bad = (p) => ['failed', 'closed'].includes(p.pc.connectionState);
+
+function ensure(i, fresh) {
+  let p = peers.get(i.id);
+  if (p && (fresh || bad(p))) { drop(i.id); p = null; }
+  if (p) { p.team = i.team; p.muted = !!i.muted; gate(p); return; }
+  p = mk(i.id, i.name, i.team); p.muted = !!i.muted;
+  if (iOffer(i.id)) call(p);
+}
+
+socket.on('room', ({ game, team, peers: list, resume, muted: selfMuted }) => {
+  myTeam = team || 'lobby'; title(game, team); setMuted(!!selfMuted);
+  const ids = new Set(list.map(p => p.id));
+  [...peers.keys()].forEach(id => { if (!resume || !ids.has(id)) drop(id); });
+  list.forEach(p => ensure(p, false));
   draw();
 });
-socket.on('peer-left', drop);
+socket.on('peer-joined', (p) => { ensure(p, true); draw(); });
+socket.on('peer-left', (id) => drop(id));
 
 socket.on('signal', ({ from, name, team, data }) => {
-  const p = peers.get(from) || (data.o ? mk(from, name, team) : null);
+  let p = peers.get(from);
+  if (data.o) { if (p) drop(from); p = mk(from, name, team); }
   if (!p) return;
   p.chain = p.chain.then(async () => {
     if (data.o) {
@@ -155,9 +182,10 @@ socket.on('signal', ({ from, name, team, data }) => {
   }).catch(console.warn);
 });
 
+// ---------- WebRTC ----------
 function mk(id, name, team) {
   const pc = new RTCPeerConnection({ iceServers: ice });
-  const p = { id, name, team, pc, chain: Promise.resolve() };
+  const p = { id, name, team, pc, chain: Promise.resolve(), t: null };
   p.sender = pc.addTrack(local.getAudioTracks()[0], local);
   gate(p);
   pc.onicecandidate = (e) => e.candidate && socket.emit('signal', { to: id, data: { c: e.candidate } });
@@ -165,7 +193,16 @@ function mk(id, name, team) {
     p.audio = new Audio(); p.audio.srcObject = e.streams[0]; p.audio.play().catch(() => {});
     p.an = analyser(e.streams[0]);
   };
-  pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') drop(id); };
+  pc.onconnectionstatechange = () => {
+    if (peers.get(id) !== p) return;
+    const s = pc.connectionState;
+    clearTimeout(p.t);
+    if (s === 'connected') retries.delete(id);
+    if (s === 'failed' || s === 'disconnected') {
+      p.t = setTimeout(() => { if (peers.get(id) === p && pc.connectionState !== 'connected') repair(id); }, s === 'failed' ? 500 : 8000);
+    }
+    draw();
+  };
   peers.set(id, p); draw();
   return p;
 }
@@ -173,18 +210,30 @@ async function call(p) {
   await p.pc.setLocalDescription(await p.pc.createOffer());
   socket.emit('signal', { to: p.id, data: { o: p.pc.localDescription } });
 }
+function repair(id) {
+  const p = peers.get(id); if (!p) return;
+  const n = (retries.get(id) || 0) + 1; retries.set(id, n);
+  if (n > 6) return;
+  const { name, team } = p;
+  drop(id);
+  const x = mk(id, name, team);
+  if (iOffer(id)) call(x);
+}
 function drop(id) {
   const p = peers.get(id); if (!p) return;
-  p.pc.close(); if (p.audio) p.audio.srcObject = null;
-  peers.delete(id); draw();
+  clearTimeout(p.t);
+  peers.delete(id);
+  try { p.pc.close(); } catch {}
+  if (p.audio) p.audio.srcObject = null;
+  draw();
 }
 
+// ---------- Speaking indicator ----------
 function analyser(stream) {
   const an = ctx.createAnalyser(); an.fftSize = 256;
   ctx.createMediaStreamSource(stream).connect(an);
   return { an, d: new Uint8Array(an.frequencyBinCount) };
 }
-let selfAn;
 function level(a) { a.an.getByteFrequencyData(a.d); return a.d.reduce((s, v) => s + v, 0) / a.d.length; }
 (function loop() {
   document.querySelectorAll('li[data-id]').forEach(li => {
@@ -194,14 +243,15 @@ function level(a) { a.an.getByteFrequencyData(a.d); return a.d.reduce((s, v) => 
   requestAnimationFrame(loop);
 })();
 
+// ---------- UI ----------
 function color(n) { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 70% 70%)`; }
-function item(id, name, extra, team) {
+function item(id, name, cls, team) {
   const li = document.createElement('li'); li.dataset.id = id;
-  if (extra) li.classList.add(extra);
+  if (cls) li.className = cls;
   const av = document.createElement('div'); av.className = 'av'; av.style.background = color(name); av.textContent = name[0].toUpperCase();
   const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = id === 'me' ? `${name} (تو)` : name;
   li.append(av, nm);
-  if (team && team !== 'lobby') { const t = document.createElement('small'); t.className = 'tag'; t.textContent = team; li.append(t); }
+  if (team && team !== 'lobby' && team !== 'group') { const t = document.createElement('small'); t.className = 'tag'; t.textContent = team; li.append(t); }
   return li;
 }
 function draw() {
@@ -209,8 +259,8 @@ function draw() {
   if (local && ctx && !selfAn) selfAn = analyser(local);
   const ul = $('#list'); ul.innerHTML = '';
   ul.append(item('me', me, muted ? 'muted' : '', myTeam));
-  peers.forEach(p => ul.append(item(p.id, p.name, '', p.team)));
-  if (!peers.size) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'هنوز کسی تو تیمت نیست.'; ul.append(e); }
+  peers.forEach(p => ul.append(item(p.id, p.name, [p.pc.connectionState === 'connected' ? '' : 'dim', p.muted ? 'muted' : ''].join(' ').trim(), p.team)));
+  if (!peers.size) { const e = document.createElement('div'); e.className = 'empty'; e.textContent = 'هنوز کسی اینجا نیست.'; ul.append(e); }
 }
 
 // Public/private: a peer only receives my audio if I talk to everyone or we share a team.
@@ -219,9 +269,13 @@ function gate(p) {
   if (p.sender) p.sender.replaceTrack(allowed(p) ? local.getAudioTracks()[0] : null).catch(() => {});
 }
 socket.on('team', ({ id, team }) => {
-  if (id === socket.id) { myTeam = team; peers.forEach(gate); }
+  if (id === me) { myTeam = team; peers.forEach(gate); }
   else { const p = peers.get(id); if (p) { p.team = team; gate(p); } }
   draw();
+});
+socket.on('mute', ({ id, muted: m }) => {
+  if (id === me) setMuted(!!m);
+  else { const p = peers.get(id); if (p) { p.muted = !!m; draw(); } }
 });
 document.querySelectorAll('#seg button').forEach(b => b.onclick = () => {
   mode = b.dataset.m;
@@ -230,14 +284,19 @@ document.querySelectorAll('#seg button').forEach(b => b.onclick = () => {
   peers.forEach(gate);
 });
 
-$('#mute').onclick = () => {
-  muted = !muted;
-  local.getAudioTracks().forEach(t => t.enabled = !muted);
+function setMuted(m) {
+  muted = m;
+  if (local) local.getAudioTracks().forEach(t => t.enabled = !muted);
   $('#mute').textContent = muted ? 'وصل کردن میکروفون' : 'قطع میکروفون';
   $('#mute').classList.toggle('off', muted);
   draw();
+}
+$('#mute').onclick = () => { setMuted(!muted); socket.emit('mute', muted); };
+$('#out').onclick = () => {
+  stopFG(); socket.emit('leave');
+  localStorage.removeItem('vc_code'); localStorage.removeItem('vc_token');
+  socket.disconnect(); location.reload();
 };
-$('#out').onclick = () => { stopFG(); localStorage.removeItem('vc_code'); socket.disconnect(); location.reload(); };
 </script>
 </body>
 </html>
