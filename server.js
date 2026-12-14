@@ -6,16 +6,21 @@ const { Server } = require('socket.io');
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.SECRET || 'change-me';
 const CODE_TTL = 30 * 60 * 1000;
+const TOKEN_TTL = 12 * 60 * 60 * 1000;
+const GRACE = 30 * 60 * 1000; // a player whose app went to sleep stays in his room this long
 
 const app = express();
 app.use(express.json());
+app.all('/health', (req, res) => res.send('ok'));
 app.use(express.static(__dirname + '/public'));
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, { pingInterval: 20000, pingTimeout: 60000 });
 
-const codes = new Map();   // code -> { name, exp }
-const state = new Map();   // playerName -> { game, team }
-const online = new Map();  // playerName -> socket
+const codes = new Map();    // code -> { name, exp }
+const tokens = new Map();   // token -> { name, exp }
+const state = new Map();    // playerName -> { game, team }   (set by the plugin)
+const players = new Map();  // playerName -> { name, sock, room, team, timer }
+const muted = new Set();    // players who muted their mic (from the in-game menu or the app)
 
 // ---------- API for the PocketMine plugin ----------
 function auth(req, res, next) {
@@ -38,70 +43,122 @@ app.post('/api/state', auth, (req, res) => {
   if (!name) return res.status(400).json({ error: 'name' });
   if (game && team) state.set(name, { game: String(game), team: String(team) });
   else state.delete(name);
-  const s = online.get(name);
-  if (s) move(s);
+  const p = players.get(name);
+  if (p) place(p, false);
   res.json({ ok: true });
+});
+
+app.post('/api/mute', auth, (req, res) => {
+  const { name, muted: m } = req.body;
+  if (!name) return res.status(400).json({ error: 'name' });
+  setMute(name, !!m);
+  const p = players.get(name);
+  res.json({ ok: true, online: !!(p && p.sock) });
 });
 
 app.get('/config', (req, res) => {
   const iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
   if (process.env.TURN_URL) {
-    iceServers.push({
-      urls: process.env.TURN_URL,
-      username: process.env.TURN_USER,
-      credential: process.env.TURN_PASS,
-    });
+    iceServers.push({ urls: process.env.TURN_URL, username: process.env.TURN_USER, credential: process.env.TURN_PASS });
   }
-  res.json({ iceServers });
+  res.json({ iceServers, allowPublic: process.env.ALLOW_PUBLIC !== 'false' });
 });
 
-// ---------- Rooms ----------
-const roomOf = (name) => {
-  const s = state.get(name);
-  return s ? `${s.game}|${s.team}` : 'lobby';
-};
+// ---------- Rooms: one room per game/group, teams are a tag inside it ----------
+const gameOf = (n) => (state.has(n) ? state.get(n).game : 'lobby');
+const teamOf = (n) => (state.has(n) ? state.get(n).team : 'lobby');
+const send = (p, ev, data) => { if (p.sock) p.sock.emit(ev, data); };
+const members = (room, except) => [...players.values()].filter((p) => p.room === room && p.name !== except);
+const info = (p) => ({ id: p.name, name: p.name, team: p.team, muted: muted.has(p.name) });
 
-function move(sock) {
-  const room = roomOf(sock.data.name);
-  if (sock.data.room === room) return;
-  if (sock.data.room) {
-    sock.leave(sock.data.room);
-    io.to(sock.data.room).emit('peer-left', sock.id);
+function place(p, announce) {
+  const room = gameOf(p.name), team = teamOf(p.name);
+  const s = state.get(p.name);
+  const meta = { game: s ? s.game : null, team: s ? s.team : null, muted: muted.has(p.name) };
+  if (p.room === room) {
+    if (p.team !== team) {
+      p.team = team;
+      members(room).forEach((m) => send(m, 'team', { id: p.name, team }));
+    }
+    if (announce) send(p, 'room', { ...meta, peers: members(room, p.name).map(info), resume: true });
+    return;
   }
-  sock.data.room = room;
-  const peers = [...(io.sockets.adapter.rooms.get(room) || [])]
-    .map((id) => io.sockets.sockets.get(id))
-    .filter(Boolean)
-    .map((o) => ({ id: o.id, name: o.data.name }));
-  sock.join(room);
-  const s = state.get(sock.data.name);
-  sock.emit('room', { game: s ? s.game : null, team: s ? s.team : null, peers });
+  if (p.room) members(p.room, p.name).forEach((m) => send(m, 'peer-left', p.name));
+  p.room = room; p.team = team;
+  send(p, 'room', { ...meta, peers: members(room, p.name).map(info), resume: false });
+  members(room, p.name).forEach((m) => send(m, 'peer-joined', info(p)));
+}
+
+function remove(p) {
+  clearTimeout(p.timer);
+  if (p.room) members(p.room, p.name).forEach((m) => send(m, 'peer-left', p.name));
+  players.delete(p.name);
+  muted.delete(p.name);
+}
+
+function setMute(name, m) {
+  if (m) muted.add(name); else muted.delete(name);
+  const p = players.get(name);
+  if (p && p.room) members(p.room).forEach((x) => send(x, 'mute', { id: name, muted: m }));
 }
 
 io.on('connection', (sock) => {
-  sock.on('join', (code, cb) => {
-    const entry = codes.get(String(code));
-    if (!entry || entry.exp < Date.now()) return cb({ ok: false, error: 'کد اشتباه است یا منقضی شده. در بازی دوباره /voice بزن.' });
-    const name = entry.name;
-    const old = online.get(name);
-    if (old && old.id !== sock.id) old.disconnect(true);
+  sock.on('join', (arg, cb) => {
+    const a = arg && typeof arg === 'object' ? arg : { code: arg };
+    let name = null, tok = null;
+    if (a.token) {
+      const t = tokens.get(String(a.token));
+      if (t && t.exp > Date.now()) { name = t.name; tok = String(a.token); }
+    }
+    if (!name && a.code) {
+      const e = codes.get(String(a.code));
+      if (e && e.exp > Date.now()) name = e.name;
+    }
+    if (!name) {
+      sock.data.fails = (sock.data.fails || 0) + 1;
+      cb({ ok: false, error: 'کد اشتباه است یا منقضی شده. در بازی دوباره /voice بزن.' });
+      if (sock.data.fails > 5) sock.disconnect(true);
+      return;
+    }
+    if (!tok) { tok = crypto.randomBytes(24).toString('hex'); tokens.set(tok, { name, exp: Date.now() + TOKEN_TTL }); }
+
+    let p = players.get(name);
+    if (!p) { p = { name, sock: null, room: null, team: null, timer: null }; players.set(name, p); }
+    clearTimeout(p.timer);
+    if (p.sock && p.sock !== sock) { const old = p.sock; p.sock = null; old.disconnect(true); }
+    p.sock = sock;
     sock.data.name = name;
-    online.set(name, sock);
-    cb({ ok: true, name });
-    move(sock);
+    cb({ ok: true, name, token: tok });
+    place(p, true);
   });
 
   sock.on('signal', ({ to, data }) => {
-    const t = io.sockets.sockets.get(to);
-    if (t && sock.data.room && t.data.room === sock.data.room) {
-      t.emit('signal', { from: sock.id, name: sock.data.name, data });
+    const me = players.get(sock.data.name), t = players.get(to);
+    if (me && t && t.sock && me.room && t.room === me.room) {
+      t.sock.emit('signal', { from: me.name, name: me.name, team: me.team, data });
     }
   });
 
+  sock.on('mute', (m) => { if (sock.data.name) setMute(sock.data.name, !!m); });
+
+  sock.on('leave', () => {
+    const p = players.get(sock.data.name);
+    if (p && p.sock === sock) remove(p);
+  });
+
+  // Mobile apps lose their socket when they go to the background. Do NOT kick the player out:
+  // keep him in the room so the WebRTC calls (which keep running) stay valid.
   sock.on('disconnect', () => {
-    if (sock.data.room) io.to(sock.data.room).emit('peer-left', sock.id);
-    if (online.get(sock.data.name) === sock) online.delete(sock.data.name);
+    const p = players.get(sock.data.name);
+    if (!p || p.sock !== sock) return;
+    p.sock = null;
+    p.timer = setTimeout(() => remove(p), GRACE);
   });
 });
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [t, v] of tokens) if (v.exp < now) tokens.delete(t);
+}, 10 * 60 * 1000);
 
 server.listen(PORT, () => console.log(`VoiceLink listening on :${PORT}`));
