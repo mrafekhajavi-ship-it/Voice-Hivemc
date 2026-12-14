@@ -20,6 +20,7 @@ const codes = new Map();    // code -> { name, exp }
 const tokens = new Map();   // token -> { name, exp }
 const state = new Map();    // playerName -> { game, team }   (set by the plugin)
 const players = new Map();  // playerName -> { name, sock, room, team, timer }
+const deaf = new Set();     // players who stopped hearing others
 const muted = new Set();    // players who muted their mic (from the in-game menu or the app)
 
 // ---------- API for the PocketMine plugin ----------
@@ -56,6 +57,14 @@ app.post('/api/mute', auth, (req, res) => {
   res.json({ ok: true, online: !!(p && p.sock) });
 });
 
+app.post('/api/deafen', auth, (req, res) => {
+  const { name, deaf: d } = req.body;
+  if (!name) return res.status(400).json({ error: 'name' });
+  setDeaf(name, !!d);
+  const p = players.get(name);
+  res.json({ ok: true, online: !!(p && p.sock) });
+});
+
 app.get('/config', (req, res) => {
   const iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
   if (process.env.TURN_URL) {
@@ -69,12 +78,12 @@ const gameOf = (n) => (state.has(n) ? state.get(n).game : 'lobby');
 const teamOf = (n) => (state.has(n) ? state.get(n).team : 'lobby');
 const send = (p, ev, data) => { if (p.sock) p.sock.emit(ev, data); };
 const members = (room, except) => [...players.values()].filter((p) => p.room === room && p.name !== except);
-const info = (p) => ({ id: p.name, name: p.name, team: p.team, muted: muted.has(p.name) });
+const info = (p) => ({ id: p.name, name: p.name, team: p.team, muted: muted.has(p.name), deaf: deaf.has(p.name) });
 
 function place(p, announce) {
   const room = gameOf(p.name), team = teamOf(p.name);
   const s = state.get(p.name);
-  const meta = { game: s ? s.game : null, team: s ? s.team : null, muted: muted.has(p.name) };
+  const meta = { game: s ? s.game : null, team: s ? s.team : null, muted: muted.has(p.name), deaf: deaf.has(p.name) };
   if (p.room === room) {
     if (p.team !== team) {
       p.team = team;
@@ -94,6 +103,13 @@ function remove(p) {
   if (p.room) members(p.room, p.name).forEach((m) => send(m, 'peer-left', p.name));
   players.delete(p.name);
   muted.delete(p.name);
+  deaf.delete(p.name);
+}
+
+function setDeaf(name, d) {
+  if (d) deaf.add(name); else deaf.delete(name);
+  const p = players.get(name);
+  if (p && p.room) members(p.room).forEach((x) => send(x, 'deaf', { id: name, deaf: d }));
 }
 
 function setMute(name, m) {
@@ -116,7 +132,7 @@ io.on('connection', (sock) => {
     }
     if (!name) {
       sock.data.fails = (sock.data.fails || 0) + 1;
-      cb({ ok: false, error: 'کد اشتباه است یا منقضی شده. در بازی دوباره /voice بزن.' });
+      cb({ ok: false, error: 'Wrong or expired code. Type /voice in game again.' });
       if (sock.data.fails > 5) sock.disconnect(true);
       return;
     }
@@ -140,6 +156,8 @@ io.on('connection', (sock) => {
   });
 
   sock.on('mute', (m) => { if (sock.data.name) setMute(sock.data.name, !!m); });
+
+  sock.on('deaf', (d) => { if (sock.data.name) setDeaf(sock.data.name, !!d); });
 
   sock.on('leave', () => {
     const p = players.get(sock.data.name);
